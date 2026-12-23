@@ -1,11 +1,11 @@
 <template>
 	<template v-if="inputContainer && editorRef">
-		<ChatInput :anchor-el="inputContainer" :editor="editorRef" />
+		<ChatInput :key="editorKey" :anchor-el="inputContainer" :editor="editorRef" />
 	</template>
 </template>
 
 <script setup lang="ts">
-import { ref, toRaw, watch } from "vue";
+import { ref, toRaw } from "vue";
 import { useMutationObserver } from "@vueuse/core";
 import { declareModule } from "@/composable/useModule";
 import ChatInput from "@/site/kick.com/modules/chat-input/ChatInput.vue";
@@ -16,41 +16,53 @@ const { markAsReady } = declareModule<"KICK">("chat-input", {
 });
 
 const editorRef = ref<Kick.Lexical.LexicalEditor | null>(null);
-
-const mainContainer = document.querySelector<HTMLDivElement>("div[data-chat] > div:has(div > main)");
-
-const chatContainer = ref<HTMLDivElement | null>(document.querySelector<HTMLDivElement>("#channel-chatroom") ?? null);
+const editorKey = ref(0);
 const inputContainer = ref<HTMLDivElement | null>(null);
 
-useMutationObserver(
-	mainContainer,
-	() => {
-		chatContainer.value = document.querySelector<HTMLDivElement>("#channel-chatroom") ?? null;
-	},
-	{ childList: true },
-);
+const EDITOR_SELECTOR = "#channel-chatroom #chat-input-wrapper .editor-input";
 
-watch(
-	chatContainer,
-	(container) => {
-		const wrapper = container?.querySelector<HTMLDivElement>("#chat-input-wrapper") ?? null;
+type EditorElement = HTMLDivElement & { __lexicalEditor?: Kick.Lexical.LexicalEditor };
+
+function isVisible(el: Element): boolean {
+	const rect = el.getBoundingClientRect();
+	return rect.width > 0 && rect.height > 0;
+}
+
+// Kick is an SPA: the chatroom (and its Lexical editor) is created deep in the tree only once a channel
+// is opened, and re-created on every channel switch while the previous one may linger hidden in the DOM.
+// Always resolve the editor that is currently on screen.
+function resolveEditor(): void {
+	const inputs = Array.from(document.querySelectorAll<EditorElement>(EDITOR_SELECTOR)).filter(
+		(el) => !!el.__lexicalEditor,
+	);
+	const input = (inputs.length > 1 ? inputs.find(isVisible) : undefined) ?? inputs[0] ?? null;
+
+	const wrapper = input?.closest<HTMLDivElement>("#chat-input-wrapper") ?? null;
+	const editor = input?.__lexicalEditor ?? null;
+
+	if (inputContainer.value !== wrapper) {
 		inputContainer.value = wrapper;
+	}
 
-		if (!wrapper) {
-			editorRef.value = null;
-		}
+	if (toRaw(editorRef.value) !== editor) {
+		editorRef.value = editor;
+		editorKey.value++;
+	}
+}
 
-		if (!container) return;
+let resolveScheduled = false;
+function scheduleResolveEditor(): void {
+	if (resolveScheduled) return;
+	resolveScheduled = true;
 
-		const input = wrapper?.querySelector<HTMLDivElement>(".editor-input");
-		if (!input) return;
+	requestAnimationFrame(() => {
+		resolveScheduled = false;
+		resolveEditor();
+	});
+}
 
-		if (!("__lexicalEditor" in input)) return;
-
-		editorRef.value = input.__lexicalEditor as Kick.Lexical.LexicalEditor;
-	},
-	{ immediate: true },
-);
+resolveEditor();
+useMutationObserver(document.body, scheduleResolveEditor, { childList: true, subtree: true });
 
 function appendText(text: string) {
 	const editor = toRaw(editorRef.value);
